@@ -790,7 +790,21 @@ textarea{resize:vertical;min-height:70px}
   </div>
 </div>
 
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
+// ===== FIREBASE CONFIG =====
+// Firebaseプロジェクトの設定をここに貼る。プレースホルダの間は同期オフで従来通り動作する。
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBESeXAnxpdSREkm9KYngLDtjAI9DydMmw",
+  authDomain: "chronical-cf63a.firebaseapp.com",
+  projectId: "chronical-cf63a",
+  storageBucket: "chronical-cf63a.firebasestorage.app",
+  messagingSenderId: "279862610183",
+  appId: "1:279862610183:web:46bf0366a284b9788d5da2"
+};
+
 // ===== DATA & SETTINGS =====
 let DATA={}, SETTINGS={}, currentDate=null, svm='list', calMode='future', panelTab='todo';
 const SK='lifelog-data', SS='lifelog-settings';
@@ -2240,6 +2254,7 @@ function renderSettings(){
     <div class="sv-item"><span class="sv-item-label">データをエクスポート（JSON）</span><button class="btn" onclick="exportData()">書出</button></div>
     <div class="sv-item"><span class="sv-item-label">データをインポート（JSON）</span><button class="btn" onclick="document.getElementById('import-file').click()">読込</button></div>
     <input type="file" id="import-file" accept=".json" style="display:none" onchange="importData(event)">
+    <div class="sv-item"><span class="sv-item-label">クラウド同期（<span id="sync-status">${esc(syncStatusText())}</span>）</span><button class="btn" id="sync-btn" onclick="syncAuthButton()"${syncConfigured()?'':' style="display:none"'}>${esc(syncBtnText())}</button></div>
   </div>`;
 }
 
@@ -2310,7 +2325,7 @@ function delUnit(i){
 function importData(e){
   const file=e.target.files[0];if(!file)return;
   const r=new FileReader();
-  r.onload=ev=>{try{const j=JSON.parse(ev.target.result);if(j.data)DATA=j.data;if(j.settings)SETTINGS=j.settings;saveData();saveSets();initUI();buildCal();alert('インポート完了');}catch(err){alert('読み込みに失敗しました');}};
+  r.onload=ev=>{try{const j=JSON.parse(ev.target.result);if(j.data)DATA=j.data;if(j.settings)SETTINGS=j.settings;if(j.kn)KN=j.kn;saveData();saveSets();saveKN();initUI();buildCal();alert('インポート完了');}catch(err){alert('読み込みに失敗しました');}};
   r.readAsText(file);
 }
 
@@ -3286,6 +3301,7 @@ async function saveData(){
   try{await dbSet(SK,json);}catch(e){
     try{localStorage.setItem(SK,json);}catch(e2){}
   }
+  scheduleCloudPush();
 }
 
 async function saveSets(){
@@ -3293,6 +3309,7 @@ async function saveSets(){
   try{await dbSet(SS,json);}catch(e){
     try{localStorage.setItem(SS,json);}catch(e2){}
   }
+  scheduleCloudPush();
 }
 
 async function loadKN(){
@@ -3313,17 +3330,143 @@ async function saveKN(){
   try{await dbSet(KN_KEY,json);}catch(e){
     try{localStorage.setItem(KN_KEY,json);}catch(e2){}
   }
+  scheduleCloudPush();
 }
 
 // exportData も IndexedDB から取得
 function exportData(){
-  const blob=new Blob([JSON.stringify({data:DATA,settings:SETTINGS},null,2)],{type:'application/json'});
+  const blob=new Blob([JSON.stringify({data:DATA,settings:SETTINGS,kn:KN},null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='lifelog-export.json';a.click();
+}
+
+// ===== FIREBASE SYNC =====
+// Firestore の users/{uid} に {data, settings, kn, updatedAt} を丸ごと保存する。
+// ローカルの updatedAt は localStorage のメタ情報で管理し、起動時に新しい方を採用する。
+const SYNC_META_KEY='lifelog-sync-meta';
+let _fbUser=null, _fbDb=null, _syncReady=false, _pushTimer=null;
+
+function syncConfigured(){
+  return typeof firebase!=='undefined' && !!FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.apiKey!=='YOUR_API_KEY';
+}
+function getLocalUpdatedAt(){
+  try{const m=JSON.parse(localStorage.getItem(SYNC_META_KEY)||'{}');return m.updatedAt||0;}catch(e){return 0;}
+}
+function setLocalUpdatedAt(ts){
+  try{localStorage.setItem(SYNC_META_KEY,JSON.stringify({updatedAt:ts}));}catch(e){}
+}
+function initFirebase(){
+  if(!syncConfigured())return false;
+  if(_syncReady)return true;
+  try{
+    if(!firebase.apps.length)firebase.initializeApp(FIREBASE_CONFIG);
+    _fbDb=firebase.firestore();
+    _syncReady=true;
+    return true;
+  }catch(e){console.warn('Firebase init failed',e);return false;}
+}
+function syncStatusText(){
+  if(!syncConfigured())return '未設定（同期オフ）';
+  if(_fbUser)return 'ログイン中: '+(_fbUser.email||'');
+  return '未ログイン';
+}
+function syncBtnText(){
+  return _fbUser?'ログアウト':'Googleでログイン';
+}
+function updateSyncUI(){
+  const st=document.getElementById('sync-status');
+  const btn=document.getElementById('sync-btn');
+  if(st)st.textContent=syncStatusText();
+  if(btn){
+    btn.textContent=syncBtnText();
+    btn.style.display=syncConfigured()?'':'none';
+  }
+}
+// save関数の末尾から呼ばれる。ローカル更新時刻を記録し、ログイン中ならデバウンスしてpush。
+function scheduleCloudPush(){
+  setLocalUpdatedAt(Date.now());
+  if(!_syncReady||!_fbUser)return;
+  if(_pushTimer)clearTimeout(_pushTimer);
+  _pushTimer=setTimeout(pushToCloud,1200);
+}
+async function pushToCloud(){
+  if(!_syncReady||!_fbUser||!_fbDb)return;
+  try{
+    // undefined値を落とすためJSON往復でクリーン化してから保存
+    const payload=JSON.parse(JSON.stringify({data:DATA,settings:SETTINGS,kn:KN}));
+    payload.updatedAt=getLocalUpdatedAt();
+    await _fbDb.collection('users').doc(_fbUser.uid).set(payload);
+  }catch(e){console.warn('Cloud push failed',e);}
+}
+// リモートの方が新しければIndexedDBへ反映する。反映したらtrue。
+async function pullFromCloudIfNewer(){
+  const snap=await _fbDb.collection('users').doc(_fbUser.uid).get();
+  if(!snap.exists)return false;
+  const remote=snap.data();
+  const rts=remote.updatedAt||0;
+  if(rts<=getLocalUpdatedAt())return false;
+  if(remote.data)await dbSet(SK,JSON.stringify(remote.data));
+  if(remote.settings)await dbSet(SS,JSON.stringify(remote.settings));
+  if(remote.kn)await dbSet(KN_KEY,JSON.stringify(remote.kn));
+  setLocalUpdatedAt(rts);
+  return true;
+}
+function waitForAuthUser(timeoutMs){
+  return new Promise(resolve=>{
+    let done=false;
+    const timer=setTimeout(()=>{if(!done){done=true;resolve(_fbUser);}},timeoutMs);
+    firebase.auth().onAuthStateChanged(u=>{
+      _fbUser=u||null;
+      updateSyncUI();
+      if(!done){done=true;clearTimeout(timer);resolve(_fbUser);}
+    });
+  });
+}
+// 起動時: ログイン済みならリモートと比較し、新しい方を採用（この後に通常の読込が走る）
+async function syncOnStartup(){
+  if(!initFirebase())return;
+  // ローカルに既存データがあるのに時刻未記録なら「今」を採用し、初回同期で消えないようにする
+  if(getLocalUpdatedAt()===0){
+    try{const r=await dbGet(SK);if(r)setLocalUpdatedAt(Date.now());}catch(e){}
+  }
+  const user=await waitForAuthUser(4000);
+  updateSyncUI();
+  if(!user)return;
+  try{await pullFromCloudIfNewer();}
+  catch(e){console.warn('Cloud pull failed',e);}
+}
+async function syncAuthButton(){
+  if(!_syncReady&&!initFirebase()){alert('クラウド同期は未設定です');return;}
+  if(_fbUser){
+    try{await firebase.auth().signOut();}catch(e){console.warn(e);}
+    _fbUser=null;
+    updateSyncUI();
+    try{renderSettings();}catch(e){}
+    return;
+  }
+  try{
+    const provider=new firebase.auth.GoogleAuthProvider();
+    const res=await firebase.auth().signInWithPopup(provider);
+    _fbUser=res.user;
+    updateSyncUI();
+    // ログイン直後の競合解決: リモートが新しければ取り込んで再描画、そうでなければローカルをpush
+    let pulled=false;
+    try{pulled=await pullFromCloudIfNewer();}catch(e){console.warn('Cloud pull failed',e);}
+    if(pulled){
+      await loadDataAsync();
+      await loadKN();
+      initUI();
+      buildCal();
+    }else{
+      pushToCloud();
+    }
+    try{renderSettings();}catch(e){}
+  }catch(e){console.warn('Sign-in failed',e);alert('ログインに失敗しました');}
 }
 
 // ===== INIT =====
 async function initAsync(){
   await migrateFromLocalStorage();
+  await syncOnStartup();
   await loadDataAsync();
   await loadKN();
   initUI();
