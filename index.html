@@ -682,6 +682,7 @@ textarea{resize:vertical;min-height:70px}
             <button class="btn" style="font-size:16px;padding:0 6px;line-height:1.2" onclick="showAddTodo()">＋</button>
           </div>
           <div id="todo-list"></div>
+          <div id="todo-archive"></div>
           <div id="add-todo-form" style="display:none;margin-top:6px">
             <div class="add-todo-row">
               <input type="text" id="todo-input" placeholder="新しいTODO" onkeydown="if(event.key==='Enter')addTodo()" onfocus="scrollFormIntoView('todo-input')">
@@ -1216,13 +1217,16 @@ function renderPanel(){
   document.getElementById('event-list').innerHTML=evh;
 
   // Todos
-  let th='';
-  if(!(d.todos||[]).length)th='<div class="empty">TODOはありません</div>';
-  else d.todos.forEach((t,i)=>{
+  // 完了から1時間以内のTODOは通常リストに残し、過ぎたものはアーカイブへ振り分ける
+  const todos=d.todos||[];
+  const nowMs=Date.now();
+  const mainIdx=[],archIdx=[];
+  todos.forEach((t,i)=>{(todoIsArchived(t,nowMs)?archIdx:mainIdx).push(i);});
+  const todoItemHtml=(t,i)=>{
     const pri=t.pri||'later';
     const timeStr=t.tstart?(t.tend?`${t.tstart}〜${t.tend}`:t.tstart):'';
     const doneClass=t.done?'done':'';
-    th+=`<div class="todo-item" id="todo-item-${i}" ondblclick="startEditTodo(${i})" onclick="handleTodoTap(${i},event)">
+    return `<div class="todo-item" id="todo-item-${i}" ondblclick="startEditTodo(${i})" onclick="handleTodoTap(${i},event)">
       <div class="tcheck ${doneClass} ${t.done?'':'pri-'+pri}" onclick="event.stopPropagation();toggleTodo(${i})"></div>
       <div style="flex:1;min-width:0">
         <span class="ttext pri-${pri} ${doneClass}">${esc(t.text)}</span>
@@ -1230,8 +1234,21 @@ function renderPanel(){
       </div>
       <span class="tdel" onclick="event.stopPropagation();delTodo(${i})">×</span>
     </div>`;
-  });
+  };
+  let th='';
+  if(!todos.length)th='<div class="empty">TODOはありません</div>';
+  else if(!mainIdx.length)th='<div class="empty">未完了のTODOはありません</div>';
+  else th=mainIdx.map(i=>todoItemHtml(todos[i],i)).join('');
   document.getElementById('todo-list').innerHTML=th;
+  const archEl=document.getElementById('todo-archive');
+  if(archEl){
+    if(!archIdx.length)archEl.innerHTML='';
+    else{
+      let ah=`<div class="stitle" style="cursor:pointer" onclick="toggleTodoArchive()"><span>アーカイブ（完了済み）</span><span>${archIdx.length}件 ${_todoArchiveOpen?'▾':'▸'}</span></div>`;
+      if(_todoArchiveOpen)ah+=archIdx.map(i=>todoItemHtml(todos[i],i)).join('');
+      archEl.innerHTML=ah;
+    }
+  }
 
   // Records
   const nonFin=(d.entries||[]).filter(e=>e.cat!=='finance');
@@ -1541,7 +1558,33 @@ function addTodo(){
   document.getElementById('todo-tend').value='';
   saveData();renderPanel();refreshCell(currentDate);
 }
-function toggleTodo(i){if(!currentDate)return;dayData(currentDate).todos[i].done=!dayData(currentDate).todos[i].done;saveData();renderPanel();refreshCell(currentDate);}
+// 完了したTODOは1時間だけ通常リストに残し、過ぎたらアーカイブ表示にする
+const TODO_ARCHIVE_MS=60*60*1000;
+let _todoArchiveOpen=false;
+function todoIsArchived(t,now){
+  return !!(t&&t.done&&typeof t.doneAt==='number'&&((now||Date.now())-t.doneAt>TODO_ARCHIVE_MS));
+}
+function toggleTodoArchive(){_todoArchiveOpen=!_todoArchiveOpen;renderPanel();}
+function setTodoDone(t,done){
+  t.done=done;
+  if(done)t.doneAt=Date.now();else delete t.doneAt;
+}
+// 旧データ移行: doneAtを持たない完了済みTODOに「今」を付け、以後は通常の1時間ルールでアーカイブされるようにする
+function migrateDoneAt(){
+  let changed=false;
+  const now=Date.now();
+  Object.values(DATA).forEach(d=>{(d.todos||[]).forEach(t=>{if(t.done&&typeof t.doneAt!=='number'){t.doneAt=now;changed=true;}});});
+  if(changed)saveData();
+}
+// パネルを開いている間、1時間経過したTODOが自動でアーカイブへ移るよう定期再描画（編集中は触らない）
+setInterval(()=>{
+  if(!currentDate)return;
+  const panel=document.getElementById('panel');
+  if(!panel||!panel.classList.contains('open'))return;
+  if(document.querySelector('#pbody .edit-form,[id^="todo-edit-"]'))return;
+  renderPanel();
+},60000);
+function toggleTodo(i){if(!currentDate)return;const t=dayData(currentDate).todos[i];if(!t)return;setTodoDone(t,!t.done);saveData();renderPanel();refreshCell(currentDate);}
 function delTodo(i){if(!currentDate)return;dayData(currentDate).todos.splice(i,1);saveData();renderPanel();refreshCell(currentDate);}
 
 // Records
@@ -2192,7 +2235,7 @@ function renderTodosView(){
   });
   sv.innerHTML=html;
 }
-function toggleTodoGlobal(ds,i){const d=dayData(ds);if(!d.todos[i])return;d.todos[i].done=!d.todos[i].done;saveData();renderTodosView();refreshCell(ds);}
+function toggleTodoGlobal(ds,i){const d=dayData(ds);if(!d.todos[i])return;setTodoDone(d.todos[i],!d.todos[i].done);saveData();renderTodosView();refreshCell(ds);}
 function delTodoGlobal(ds,i){const d=dayData(ds);d.todos.splice(i,1);saveData();renderTodosView();refreshCell(ds);}
 
 // ===== SEARCH =====
@@ -3580,6 +3623,7 @@ async function initAsync(){
   await migrateFromLocalStorage();
   await syncOnStartup();
   await loadDataAsync();
+  migrateDoneAt();
   await loadKN();
   initUI();
   buildCal();
