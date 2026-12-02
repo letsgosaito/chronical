@@ -1288,6 +1288,7 @@ function startEditEvent(i){
       <div style="flex:1"><label class="flabel">開始</label><input type="time" id="ev-edit-start-${i}" value="${ev.start||''}"></div>
       <div style="flex:1"><label class="flabel">終了</label><input type="time" id="ev-edit-end-${i}" value="${ev.end||''}"></div>
     </div>
+    <div class="frow"><label class="flabel">終了日（複数日にまたぐ場合）</label><input type="date" id="ev-edit-enddate-${i}" value="${ev.endDate||''}"></div>
     <div class="frow"><label class="flabel">繰り返し</label><select id="ev-edit-repeat-${i}">${repeatOpts}</select></div>
     <div class="frow"><label class="flabel">色</label><div id="ev-edit-color-${i}" style="display:flex;gap:5px;padding-top:2px">${swatches}</div></div>
     <div class="frow"><label class="flabel">メモ</label><textarea id="ev-edit-note-${i}" rows="2">${esc(ev.note||'')}</textarea></div>
@@ -1305,7 +1306,10 @@ function saveEditEvent(i){
   if(!title)return;
   const allday=document.getElementById(`ev-edit-allday-${i}`).checked;
   const colorEl=document.querySelector(`#ev-edit-color-${i} .ev-color-swatch.on`);
-  events[i]={
+  const oldEv=events[i];
+  const newEndDate=document.getElementById(`ev-edit-enddate-${i}`)?.value||'';
+  const isMulti=!!newEndDate&&newEndDate>currentDate;
+  const newEv={
     title,
     allday,
     start:allday?'':document.getElementById(`ev-edit-start-${i}`).value,
@@ -1314,10 +1318,29 @@ function saveEditEvent(i){
     note:document.getElementById(`ev-edit-note-${i}`).value.trim(),
     color:colorEl?colorEl.dataset.color:'#3060a8',
   };
+  if(isMulti){newEv.endDate=newEndDate;newEv.multiDay=true;}
+  events[i]=newEv;
   events.sort((a,b)=>(a.allday?'00:00':a.start||'99').localeCompare(b.allday?'00:00':b.start||'99'));
+  const affected=new Set();
+  // remove the old _continued copy stored on the old end date
+  if(oldEv.multiDay&&oldEv.endDate&&oldEv.endDate!==currentDate&&DATA[oldEv.endDate]?.events){
+    const ddOld=DATA[oldEv.endDate];
+    const before=ddOld.events.length;
+    ddOld.events=ddOld.events.filter(e=>!(e._continued&&e.title===oldEv.title&&e.endDate===oldEv.endDate));
+    if(ddOld.events.length!==before)affected.add(oldEv.endDate);
+  }
+  // store a fresh _continued copy on the new end date (same shape as saveEvent)
+  if(isMulti){
+    const ddEnd=dayData(newEndDate);
+    if(!ddEnd.events)ddEnd.events=[];
+    ddEnd.events.push({...newEv,start:newEv.allday?'':'00:00',_continued:true});
+    ddEnd.events.sort((a,b)=>(a.allday?'00:00':a.start||'').localeCompare(b.allday?'00:00':b.start||''));
+    affected.add(newEndDate);
+  }
   saveData();
   renderPanel();
   refreshCell(currentDate);
+  affected.forEach(ds=>{if(ds!==currentDate)refreshCell(ds);});
   if(calViewMode==='week')renderWeekView();
 }
 
