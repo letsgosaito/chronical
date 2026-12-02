@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ChroniCal クイック入力</title>
+<style>
+  :root{
+    --bg:#14161c; --bg2:#1d2029; --bg3:#262a36; --border:#3a3f52;
+    --text:#e8eaf2; --text2:#aab0c4; --text3:#79809a;
+    --acc:#7ea4e0; --acc2:#3060a8; --good:#4caf7d; --warn:#c06060;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  body{margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+    font-size:16px; line-height:1.5; padding:0 14px 90px;}
+  header{display:flex; align-items:center; justify-content:space-between; padding:14px 2px 6px;}
+  header h1{font-size:19px; margin:0; font-weight:700;}
+  header .who{font-size:11px; color:var(--text3); text-align:right; word-break:break-all;}
+  button{font-family:inherit; cursor:pointer; border:1px solid var(--border); background:var(--bg3); color:var(--text); border-radius:12px;}
+  button:active{filter:brightness(1.25);}
+  .small-btn{font-size:13px; padding:8px 12px; border-radius:9px;}
+  /* date switcher */
+  .datebar{display:flex; gap:8px; align-items:stretch; margin:10px 0 4px;}
+  .datebar .seg{flex:1; font-size:17px; font-weight:700; padding:13px 0; min-height:54px;}
+  .datebar .seg.on{background:var(--acc2); border-color:var(--acc); color:#fff;}
+  .datebar input[type="date"]{flex:1.1; background:var(--bg3); color:var(--text); border:1px solid var(--border);
+    border-radius:12px; font-size:16px; padding:10px; min-height:54px; color-scheme:dark;}
+  .datelabel{font-size:15px; color:var(--text2); margin:6px 2px 12px;}
+  .datelabel b{color:var(--text); font-size:17px;}
+  /* branch */
+  .big-branch{display:block; width:100%; text-align:left; padding:22px 18px; margin:12px 0; border-radius:16px; background:var(--bg2);}
+  .big-branch .t{font-size:22px; font-weight:800; display:block;}
+  .big-branch .s{font-size:14px; color:var(--text2); display:block; margin-top:4px;}
+  .back-btn{font-size:15px; padding:11px 16px; margin:6px 0 12px; min-height:48px;}
+  /* forms */
+  .card{background:var(--bg2); border:1px solid var(--border); border-radius:16px; padding:16px 14px; margin:0 0 16px;}
+  .card h2{font-size:17px; margin:0 0 12px;}
+  label.flabel{display:block; font-size:13px; color:var(--text2); margin:10px 0 5px;}
+  input[type="text"], input[type="number"], input[type="time"], select, textarea{
+    width:100%; background:var(--bg3); color:var(--text); border:1px solid var(--border);
+    border-radius:10px; font-size:17px; padding:13px 12px; min-height:52px; color-scheme:dark; font-family:inherit;}
+  .row{display:flex; gap:8px;}
+  .row > div{flex:1;}
+  .chips{display:flex; gap:8px;}
+  .chips button{flex:1; font-size:16px; font-weight:700; padding:13px 0; min-height:52px;}
+  .chips button.on{background:var(--acc2); border-color:var(--acc); color:#fff;}
+  .add-btn{display:block; width:100%; margin-top:14px; font-size:18px; font-weight:800;
+    padding:15px 0; min-height:58px; background:var(--acc2); border-color:var(--acc); color:#fff; border-radius:12px;}
+  /* day list */
+  .daylist{margin-top:20px;}
+  .daylist h3{font-size:15px; color:var(--text2); margin:16px 0 6px;}
+  .daylist ul{list-style:none; margin:0; padding:0;}
+  .daylist li{background:var(--bg2); border:1px solid var(--border); border-radius:10px;
+    padding:9px 12px; margin:0 0 6px; font-size:14px;}
+  .daylist li .sub{color:var(--text3); font-size:12px;}
+  .daylist li.done{opacity:.55; text-decoration:line-through;}
+  .empty{color:var(--text3); font-size:13px; padding:2px 2px 6px;}
+  .fin-pos{color:#8fd0a8;} .fin-neg{color:#e08a8a;}
+  /* login + toast */
+  #login-view{padding:40px 0; text-align:center;}
+  #login-btn{font-size:19px; font-weight:800; padding:18px 30px; min-height:64px; background:var(--acc2); border-color:var(--acc); color:#fff;}
+  #toast{position:fixed; left:50%; bottom:26px; transform:translateX(-50%) translateY(20px);
+    background:var(--good); color:#fff; font-size:16px; font-weight:700; padding:13px 22px; border-radius:999px;
+    opacity:0; pointer-events:none; transition:opacity .25s, transform .25s; max-width:88vw; text-align:center; z-index:50;}
+  #toast.show{opacity:1; transform:translateX(-50%) translateY(0);}
+  #toast.err{background:var(--warn);}
+  .busy{opacity:.5; pointer-events:none;}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>⚡ クイック入力</h1>
+  <div>
+    <div class="who" id="who"></div>
+    <button class="small-btn" id="auth-btn" style="display:none">ログアウト</button>
+  </div>
+</header>
+
+<div id="login-view" style="display:none">
+  <p style="color:var(--text2)">ChroniCal と同じアカウントでログインしてね</p>
+  <button id="login-btn">Googleでログイン</button>
+</div>
+
+<div id="main-view" style="display:none">
+  <div class="datebar">
+    <button class="seg" id="btn-today">今日</button>
+    <button class="seg" id="btn-tomorrow">明日</button>
+    <input type="date" id="date-picker">
+  </div>
+  <div class="datelabel" id="date-label"></div>
+
+  <!-- 分岐 -->
+  <div id="branch-view">
+    <button class="big-branch" id="go-future">
+      <span class="t">📅 未来を入れる</span>
+      <span class="s">予定の追加 ・ TODOの追加</span>
+    </button>
+    <button class="big-branch" id="go-record">
+      <span class="t">✏️ 記録を残す</span>
+      <span class="s">記録の追加 ・ 家計の追加</span>
+    </button>
+  </div>
+
+  <!-- 未来 -->
+  <div id="section-future" style="display:none">
+    <button class="back-btn" data-back>← 選び直す</button>
+
+    <div class="card">
+      <h2>予定の追加</h2>
+      <label class="flabel">タイトル</label>
+      <input type="text" id="ev-title" placeholder="例：秋田出張">
+      <div class="row">
+        <div><label class="flabel">開始</label><input type="time" id="ev-start"></div>
+        <div><label class="flabel">終了</label><input type="time" id="ev-end"></div>
+      </div>
+      <p style="font-size:12px;color:var(--text3);margin:8px 0 0">時刻を両方空にすると終日になります</p>
+      <button class="add-btn" id="ev-add">予定を追加</button>
+    </div>
+
+    <div class="card">
+      <h2>TODOの追加</h2>
+      <label class="flabel">やること</label>
+      <input type="text" id="todo-text" placeholder="例：TSUTAYA DISCASを退会する">
+      <label class="flabel">優先度</label>
+      <div class="chips" id="todo-pri">
+        <button data-pri="now">今すぐ</button>
+        <button data-pri="later" class="on">あとで</button>
+        <button data-pri="someday">いつか</button>
+      </div>
+      <button class="add-btn" id="todo-add">TODOを追加</button>
+    </div>
+  </div>
+
+  <!-- 記録 -->
+  <div id="section-record" style="display:none">
+    <button class="back-btn" data-back>← 選び直す</button>
+
+    <div class="card">
+      <h2>記録の追加</h2>
+      <label class="flabel">カテゴリ</label>
+      <select id="rec-cat"></select>
+      <label class="flabel">内容</label>
+      <input type="text" id="rec-text" placeholder="例：アプリ制作">
+      <div class="row">
+        <div><label class="flabel">時刻</label><input type="time" id="rec-time"></div>
+        <div><label class="flabel">数値（任意）</label><input type="number" id="rec-num" placeholder="120" inputmode="decimal"></div>
+        <div><label class="flabel">単位</label><select id="rec-unit"></select></div>
+      </div>
+      <button class="add-btn" id="rec-add">記録を追加</button>
+    </div>
+
+    <div class="card">
+      <h2>家計の追加</h2>
+      <label class="flabel">種別</label>
+      <div class="chips" id="fin-type">
+        <button data-ftype="expense" class="on">支出</button>
+        <button data-ftype="income">収入</button>
+      </div>
+      <label class="flabel">品目</label>
+      <input type="text" id="fin-desc" placeholder="例：昼食、交通費など">
+      <div class="row">
+        <div><label class="flabel">金額（円）</label><input type="number" id="fin-amount" placeholder="0" inputmode="numeric"></div>
+        <div><label class="flabel">分類</label><select id="fin-subcat"></select></div>
+      </div>
+      <button class="add-btn" id="fin-add">家計を追加</button>
+    </div>
+  </div>
+
+  <!-- その日の一覧（読み取り専用） -->
+  <div class="daylist" id="daylist"></div>
+</div>
+
+<div id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// ===== FIREBASE CONFIG（index.html と同一） =====
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBESeXAnxpdSREkm9KYngLDtjAI9DydMmw",
+  authDomain: "chronical-cf63a.firebaseapp.com",
+  projectId: "chronical-cf63a",
+  storageBucket: "chronical-cf63a.firebasestorage.app",
+  messagingSenderId: "279862610183",
+  appId: "1:279862610183:web:46bf0366a284b9788d5da2"
+};
+
+// ===== 定数（index.html の DEFAULT_CATS / DEFAULT_UNITS と同一） =====
+const DEFAULT_CATS=[
+  {id:'study',  label:'勉強',  color:'#4070b0'},
+  {id:'diary',  label:'日記',  color:'#7b84b0'},
+  {id:'finance',label:'家計簿',color:'#c89840'},
+  {id:'exercise',label:'運動', color:'#c058a0'},
+  {id:'game',   label:'ゲーム',color:'#8060c8'},
+  {id:'book',   label:'読書',  color:'#20a0a0'},
+  {id:'other',  label:'その他',color:'#506070'},
+];
+const DEFAULT_UNITS=['分','歩','個','円'];
+const EXPENSE_SUBCATS=['食費','交通','日用品','娯楽','医療','その他'];
+const INCOME_SUBCATS=[{value:'salary',label:'給与'},{value:'other',label:'その他収入'}];
+const PRI_LABELS={now:'今すぐ',later:'あとで',someday:'いつか'};
+const DAYS=['日','月','火','水','木','金','土'];
+const EV_COLOR='#3060a8'; // index.html の色ピッカー先頭（デフォルト）
+
+// ===== 状態 =====
+let db=null, user=null;
+let targetDs='';
+let settingsCache={};
+let dayCache=null;
+let todoPri='later';
+let finType='expense';
+
+const $=id=>document.getElementById(id);
+function pad(n){return String(n).padStart(2,'0');}
+function dsOf(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
+function todayDs(){return dsOf(new Date());}
+function tomorrowDs(){const d=new Date();d.setDate(d.getDate()+1);return dsOf(d);}
+function nowTime(){const n=new Date();return pad(n.getHours())+':'+pad(n.getMinutes());}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function getCats(){return (settingsCache&&settingsCache.cats)||DEFAULT_CATS;}
+function getUnits(){return (settingsCache&&settingsCache.units)||DEFAULT_UNITS;}
+function catLabel(id){const c=getCats().find(c=>c.id===id);return c?c.label:(id||'');}
+
+let toastTimer=null;
+function toast(msg,isErr){
+  const t=$('toast');t.textContent=msg;t.className=isErr?'err show':'show';
+  if(toastTimer)clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{t.className='';},2200);
+}
+
+// ===== 日付切替 =====
+function setTarget(ds){
+  targetDs=ds;
+  $('date-picker').value=ds;
+  $('btn-today').classList.toggle('on',ds===todayDs());
+  $('btn-tomorrow').classList.toggle('on',ds===tomorrowDs());
+  const d=new Date(ds+'T00:00:00');
+  $('date-label').innerHTML='<b>'+(d.getMonth()+1)+'月'+d.getDate()+'日（'+DAYS[d.getDay()]+'）</b> に追加します';
+  if(user)loadDay();
+}
+
+// ===== 分岐 =====
+function showSection(name){
+  $('branch-view').style.display='none';
+  $('section-future').style.display=name==='future'?'':'none';
+  $('section-record').style.display=name==='record'?'':'none';
+  if(name==='record')$('rec-time').value=nowTime();
+  window.scrollTo(0,0);
+}
+function showBranch(){
+  $('branch-view').style.display='';
+  $('section-future').style.display='none';
+  $('section-record').style.display='none';
+  window.scrollTo(0,0);
+}
+
+// ===== Firestore =====
+function emptyDay(){return {entries:[],todos:[],finRows:[],events:[]};}
+function normalizeDay(day){
+  const d=day||{};
+  ['entries','todos','finRows','events'].forEach(k=>{if(!Array.isArray(d[k]))d[k]=[];});
+  return d;
+}
+async function loadDay(){
+  try{
+    const snap=await db.collection('users').doc(user.uid).get();
+    const remote=snap.exists?snap.data():{};
+    settingsCache=remote.settings||{};
+    dayCache=normalizeDay(remote.data?remote.data[targetDs]:null);
+    buildFormOptions();
+    renderDayList();
+  }catch(e){console.warn(e);toast('読み込みに失敗しました',true);}
+}
+// 保存直前に最新ドキュメントを再取得し、対象日だけを変更して書き戻す。
+// settings / kn はリモートの既存値をそのまま保持し、updatedAt を今に更新する。
+async function saveDay(mutate){
+  const ref=db.collection('users').doc(user.uid);
+  const snap=await ref.get();
+  const remote=snap.exists?snap.data():{};
+  const data=remote.data||{};
+  data[targetDs]=normalizeDay(data[targetDs]);
+  mutate(data[targetDs]);
+  const payload=JSON.parse(JSON.stringify({
+    data:data,
+    settings:remote.settings||{},
+    kn:remote.kn||{},
+    updatedAt:Date.now()
+  }));
+  await ref.set(payload);
+  settingsCache=remote.settings||{};
+  dayCache=data[targetDs];
+  renderDayList();
+}
+async function withBusy(btn,fn){
+  btn.classList.add('busy');
+  try{await fn();}
+  catch(e){console.warn(e);toast('保存に失敗しました',true);}
+  btn.classList.remove('busy');
+}
+
+// ===== フォーム部品 =====
+function buildFormOptions(){
+  const catSel=$('rec-cat');
+  const cur=catSel.value;
+  catSel.innerHTML=getCats().filter(c=>c.id!=='finance')
+    .map(c=>'<option value="'+esc(c.id)+'">'+esc(c.label)+'</option>').join('');
+  if(cur)catSel.value=cur;
+  const unitSel=$('rec-unit');
+  const curU=unitSel.value;
+  unitSel.innerHTML=getUnits().map(u=>'<option value="'+esc(u)+'">'+esc(u)+'</option>').join('');
+  if(curU)unitSel.value=curU;
+  buildFinSubcats();
+}
+function buildFinSubcats(){
+  const sel=$('fin-subcat');
+  if(finType==='income'){
+    sel.innerHTML=INCOME_SUBCATS.map(s=>'<option value="'+s.value+'">'+s.label+'</option>').join('');
+  }else{
+    sel.innerHTML=EXPENSE_SUBCATS.map(s=>'<option>'+esc(s)+'</option>').join('');
+  }
+}
+
+// ===== その日の一覧（読み取り専用） =====
+function renderDayList(){
+  const box=$('daylist');
+  if(!dayCache){box.innerHTML='';return;}
+  const d=dayCache;
+  let h='';
+  // 予定
+  h+='<h3>📅 予定（'+d.events.length+'）</h3>';
+  if(!d.events.length)h+='<div class="empty">なし</div>';
+  else{
+    const evs=[...d.events].sort((a,b)=>((a.allday?'00:00':a.start||'99')).localeCompare(b.allday?'00:00':b.start||'99'));
+    h+='<ul>'+evs.map(ev=>{
+      const t=ev.allday?'終日':((ev.start||'')+(ev.end?'〜'+ev.end:''));
+      return '<li><span class="sub">'+esc(t)+'</span> '+esc(ev.title||'')+(ev._continued?'<span class="sub">（継続）</span>':'')+'</li>';
+    }).join('')+'</ul>';
+  }
+  // TODO
+  h+='<h3>☑️ TODO（'+d.todos.length+'）</h3>';
+  if(!d.todos.length)h+='<div class="empty">なし</div>';
+  else h+='<ul>'+d.todos.map(t=>'<li class="'+(t.done?'done':'')+'">'+esc(t.text||'')+' <span class="sub">'+esc(PRI_LABELS[t.pri]||t.pri||'')+'</span></li>').join('')+'</ul>';
+  // 記録
+  h+='<h3>✏️ 記録（'+d.entries.length+'）</h3>';
+  if(!d.entries.length)h+='<div class="empty">なし</div>';
+  else h+='<ul>'+d.entries.map(e=>'<li><span class="sub">'+esc(e.time||'')+' '+esc(catLabel(e.cat))+'</span> '+esc(e.text||'')+(e.num!==undefined?' <span class="sub">'+esc(e.num)+esc(e.unit||'')+'</span>':'')+'</li>').join('')+'</ul>';
+  // 家計
+  h+='<h3>💰 家計（'+d.finRows.length+'）</h3>';
+  if(!d.finRows.length)h+='<div class="empty">なし</div>';
+  else h+='<ul>'+d.finRows.map(r=>{
+    const sub=r.type==='income'?((INCOME_SUBCATS.find(s=>s.value===r.subcat)||{}).label||r.subcat||''):(r.subcat||'');
+    const amt=(r.type==='income'?'+':'−')+Number(r.amount||0).toLocaleString()+'円';
+    return '<li><span class="sub">'+esc(sub)+'</span> '+esc(r.desc||'')+' <span class="'+(r.type==='income'?'fin-pos':'fin-neg')+'">'+amt+'</span></li>';
+  }).join('')+'</ul>';
+  box.innerHTML=h;
+}
+
+// ===== 追加処理 =====
+function addEvent(btn){
+  const title=$('ev-title').value.trim();
+  if(!title){toast('タイトルを入れてね',true);return;}
+  const start=$('ev-start').value, end=$('ev-end').value;
+  const allday=!start&&!end;
+  const ev={title:title,start:allday?'':start,end:allday?'':end,note:'',allday:allday,repeat:'none',color:EV_COLOR};
+  withBusy(btn,async()=>{
+    await saveDay(day=>{
+      day.events.push(ev);
+      day.events.sort((a,b)=>((a.allday?'00:00':a.start||'')).localeCompare(b.allday?'00:00':b.start||''));
+    });
+    $('ev-title').value='';$('ev-start').value='';$('ev-end').value='';
+    toast('予定を追加しました');
+  });
+}
+function addTodo(btn){
+  const text=$('todo-text').value.trim();
+  if(!text){toast('TODOを入れてね',true);return;}
+  const todo={text:text,done:false,pri:todoPri};
+  withBusy(btn,async()=>{
+    await saveDay(day=>{day.todos.push(todo);});
+    $('todo-text').value='';
+    toast('TODOを追加しました');
+  });
+}
+function addRecord(btn){
+  const cat=$('rec-cat').value;
+  const text=$('rec-text').value.trim();
+  if(!text){toast('内容を入れてね',true);return;}
+  const time=$('rec-time').value||nowTime();
+  const entry={cat:cat,text:text,time:time};
+  const numVal=$('rec-num').value;
+  if(numVal){entry.num=parseFloat(numVal);entry.unit=$('rec-unit').value;}
+  withBusy(btn,async()=>{
+    await saveDay(day=>{day.entries.push(entry);});
+    $('rec-text').value='';$('rec-num').value='';$('rec-time').value=nowTime();
+    toast('記録を追加しました');
+  });
+}
+function addFin(btn){
+  const desc=$('fin-desc').value.trim();
+  const amount=parseFloat($('fin-amount').value);
+  if(!desc||isNaN(amount)||amount<=0){toast('品目と金額を入れてね',true);return;}
+  const row={desc:desc,amount:amount,type:finType,subcat:$('fin-subcat').value,time:nowTime()};
+  withBusy(btn,async()=>{
+    await saveDay(day=>{day.finRows.push(row);});
+    $('fin-desc').value='';$('fin-amount').value='';
+    toast('家計を追加しました');
+  });
+}
+
+// ===== 初期化 =====
+function init(){
+  firebase.initializeApp(FIREBASE_CONFIG);
+  db=firebase.firestore();
+  targetDs=todayDs();
+  setTarget(targetDs);
+
+  $('login-btn').addEventListener('click',async()=>{
+    try{await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());}
+    catch(e){console.warn(e);toast('ログインに失敗しました',true);}
+  });
+  $('auth-btn').addEventListener('click',async()=>{
+    try{await firebase.auth().signOut();}catch(e){console.warn(e);}
+  });
+  firebase.auth().onAuthStateChanged(u=>{
+    user=u||null;
+    $('login-view').style.display=user?'none':'';
+    $('main-view').style.display=user?'':'none';
+    $('auth-btn').style.display=user?'':'none';
+    $('who').textContent=user?('ログイン中: '+(user.email||'')):'';
+    if(user)loadDay();
+  });
+
+  $('btn-today').addEventListener('click',()=>setTarget(todayDs()));
+  $('btn-tomorrow').addEventListener('click',()=>setTarget(tomorrowDs()));
+  $('date-picker').addEventListener('change',e=>{if(e.target.value)setTarget(e.target.value);});
+
+  $('go-future').addEventListener('click',()=>showSection('future'));
+  $('go-record').addEventListener('click',()=>showSection('record'));
+  document.querySelectorAll('[data-back]').forEach(b=>b.addEventListener('click',showBranch));
+
+  $('todo-pri').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+    todoPri=b.dataset.pri;
+    $('todo-pri').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+  }));
+  $('fin-type').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+    finType=b.dataset.ftype;
+    $('fin-type').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+    buildFinSubcats();
+  }));
+
+  $('ev-add').addEventListener('click',e=>addEvent(e.currentTarget));
+  $('todo-add').addEventListener('click',e=>addTodo(e.currentTarget));
+  $('rec-add').addEventListener('click',e=>addRecord(e.currentTarget));
+  $('fin-add').addEventListener('click',e=>addFin(e.currentTarget));
+
+  buildFormOptions();
+}
+document.addEventListener('DOMContentLoaded',init);
+</script>
+</body>
+</html>

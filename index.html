@@ -929,7 +929,7 @@ function dcell(ds,num,extra,dow){
   const d=DATA[ds]||{};
   const entries=(d.entries||[]).filter(e=>e.cat!=='finance');
   const hasFinance=(d.finRows||[]).length>0;
-  const events=(d.events||[]);
+  const events=[...(d.events||[]),...getMultiDayContinuations(ds)].sort((a,b)=>(a.allday?'00:00':a.start||'99').localeCompare(b.allday?'00:00':b.start||'99'));
   const allTodos=(d.todos||[]).filter(t=>!t.done);
   const PRI_ORDER={now:0,later:1,someday:2};
   const sortedTodos=[...allTodos].sort((a,b)=>(PRI_ORDER[a.pri||'later'])-(PRI_ORDER[b.pri||'later']));
@@ -2394,6 +2394,27 @@ function setCalView(m){
   }
 }
 
+// Multi-day events are stored only on their start date (with endDate/multiDay)
+// plus a _continued copy on the end date. Middle days hold nothing in DATA,
+// so continuations for them are generated here at display time.
+// The end date is excluded: its stored copy already renders there.
+function getMultiDayContinuations(ds){
+  const conts=[];
+  const direct=DATA[ds]?.events||[];
+  Object.entries(DATA).forEach(([srcDs,sd])=>{
+    if(srcDs>=ds)return; // source must be an earlier date
+    (sd.events||[]).forEach(ev=>{
+      if(!ev.multiDay||!ev.endDate||ev._continued)return;
+      if(ev.repeat&&ev.repeat!=='none')return; // repeat x multi-day stays with repeat expansion
+      if(!(ds<ev.endDate))return; // middle days only (end date has a stored copy)
+      // safety: never duplicate a continuation already stored on this day
+      if(direct.some(e=>e._continued&&e.title===ev.title&&e.endDate===ev.endDate))return;
+      conts.push({...ev,start:'00:00',_continued:true,_srcDs:srcDs});
+    });
+  });
+  return conts;
+}
+
 function getEventsForDay(ds){
   const d=DATA[ds]||{};
   const direct=(d.events||[]);
@@ -2412,7 +2433,7 @@ function getEventsForDay(ds){
       if(match)repeats.push({...ev,_repeated:true,_srcDs:srcDs});
     });
   });
-  return [...direct,...repeats].sort((a,b)=>(a.allday?'00:00':a.start||'99').localeCompare(b.allday?'00:00':b.start||'99'));
+  return [...direct,...repeats,...getMultiDayContinuations(ds)].sort((a,b)=>(a.allday?'00:00':a.start||'99').localeCompare(b.allday?'00:00':b.start||'99'));
 }
 
 const WK_HOUR_H=42;
