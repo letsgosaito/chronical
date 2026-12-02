@@ -3499,6 +3499,7 @@ function exportData(){
 // ローカルの updatedAt は localStorage のメタ情報で管理し、起動時に新しい方を採用する。
 const SYNC_META_KEY='lifelog-sync-meta';
 let _fbUser=null, _fbDb=null, _syncReady=false, _pushTimer=null;
+let _authErrorMsg='';
 
 function syncConfigured(){
   return typeof firebase!=='undefined' && !!FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.apiKey!=='YOUR_API_KEY';
@@ -3522,6 +3523,7 @@ function initFirebase(){
 function syncStatusText(){
   if(!syncConfigured())return '未設定（同期オフ）';
   if(_fbUser)return 'ログイン中: '+(_fbUser.email||'');
+  if(_authErrorMsg)return _authErrorMsg;
   return '未ログイン';
 }
 function syncBtnText(){
@@ -3583,10 +3585,25 @@ async function syncOnStartup(){
   if(getLocalUpdatedAt()===0){
     try{const r=await dbGet(SK);if(r)setLocalUpdatedAt(Date.now());}catch(e){}
   }
+  // リダイレクト方式ログインの結果を受け取る。
+  // ポップアップ方式はモバイル/アプリ内ブラウザで結果が親画面へ戻らず失敗するため使わない。
+  let justSignedIn=false;
+  try{
+    const res=await firebase.auth().getRedirectResult();
+    if(res&&res.user)justSignedIn=true;
+  }catch(e){
+    console.warn('Redirect sign-in failed',e);
+    _authErrorMsg='ログインに失敗しました。もう一度お試しください';
+  }
   const user=await waitForAuthUser(4000);
   updateSyncUI();
+  if(_authErrorMsg)alert(_authErrorMsg);
   if(!user)return;
-  try{await pullFromCloudIfNewer();}
+  try{
+    const pulled=await pullFromCloudIfNewer();
+    // ログイン直後の競合解決: リモートが新しくなければローカルをpush（旧ポップアップ時の挙動と同じ）
+    if(!pulled&&justSignedIn)pushToCloud();
+  }
   catch(e){console.warn('Cloud pull failed',e);}
 }
 async function syncAuthButton(){
@@ -3598,24 +3615,20 @@ async function syncAuthButton(){
     try{renderSettings();}catch(e){}
     return;
   }
+  _authErrorMsg='';
+  updateSyncUI();
   try{
     const provider=new firebase.auth.GoogleAuthProvider();
-    const res=await firebase.auth().signInWithPopup(provider);
-    _fbUser=res.user;
+    // リダイレクト方式: ページ遷移してGoogleログインし、このページへ戻ってくる。
+    // 戻ってきた後の認証確定・クラウドとの競合解決は syncOnStartup の
+    // getRedirectResult + pullFromCloudIfNewer が行う（起動時の通常フローに合流）。
+    await firebase.auth().signInWithRedirect(provider);
+  }catch(e){
+    console.warn('Sign-in redirect failed',e);
+    _authErrorMsg='ログインに失敗しました。もう一度お試しください';
     updateSyncUI();
-    // ログイン直後の競合解決: リモートが新しければ取り込んで再描画、そうでなければローカルをpush
-    let pulled=false;
-    try{pulled=await pullFromCloudIfNewer();}catch(e){console.warn('Cloud pull failed',e);}
-    if(pulled){
-      await loadDataAsync();
-      await loadKN();
-      initUI();
-      buildCal();
-    }else{
-      pushToCloud();
-    }
-    try{renderSettings();}catch(e){}
-  }catch(e){console.warn('Sign-in failed',e);alert('ログインに失敗しました');}
+    alert('ログインに失敗しました');
+  }
 }
 
 // ===== INIT =====
