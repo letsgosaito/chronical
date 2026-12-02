@@ -80,6 +80,10 @@ textarea{resize:vertical;min-height:70px}
 .cal-day:hover{background:var(--bg4)}
 .cal-day.today{border-color:var(--today-ring)!important;background:var(--acc-dim)!important}
 .cal-day.dim-month{opacity:.32}
+.cal-day.workday{background:rgba(201,162,75,.09)}
+.wk-head-col.wk-work{background:rgba(201,162,75,.20)!important}
+#work-toggle-wrap{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text2);cursor:pointer;user-select:none;white-space:nowrap}
+#work-toggle-wrap input{width:auto;margin:0;accent-color:#c9a24b}
 .day-num{font-size:11px;font-weight:500;line-height:1;color:var(--text2);margin-bottom:3px;flex-shrink:0}
 .cal-day.sun .day-num{color:var(--sun)}
 .cal-day.sat .day-num{color:var(--sat)}
@@ -260,6 +264,9 @@ textarea{resize:vertical;min-height:70px}
 .evpreview{font-size:9px;color:#6090cc;line-height:1.45;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block;max-width:100%}
 /* cell content wrapper — hard clip at available height */
 .cell-lines{overflow:hidden;flex:1;display:flex;flex-direction:column;min-height:0}
+.ribbon-zone{display:flex;flex-direction:column;gap:1px;margin-bottom:2px;flex-shrink:0}
+.ribbon-seg{margin:0 -5px;padding:0 6px;height:13px;line-height:13px;font-size:9px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ribbon-empty{height:13px;margin:0 -5px}
 
 /* ── PANEL ── */
 #panel{width:360px;min-width:360px;background:var(--bg2);border-right:1px solid var(--border);display:flex;flex-direction:column;transform:translateX(-100%);transition:transform .2s;position:fixed;left:0;top:0;bottom:0;z-index:100}
@@ -615,6 +622,7 @@ textarea{resize:vertical;min-height:70px}
   <div id="panel">
     <div id="ph">
       <h3 id="panel-date">—</h3>
+      <label id="work-toggle-wrap" title="この日が仕事の日かどうか"><input type="checkbox" id="work-toggle" onchange="toggleWorkDay(this.checked)"> 仕事あり</label>
       <button id="pcls" onclick="closePanel()">×</button>
     </div>
     <div id="panel-tabs">
@@ -641,8 +649,8 @@ textarea{resize:vertical;min-height:70px}
             <div id="ev-time-row" class="frow" style="display:flex;gap:7px;flex-wrap:wrap">
               <div style="flex:1;min-width:80px"><label class="flabel">開始</label><input type="time" id="ev-start"></div>
               <div style="flex:1;min-width:80px"><label class="flabel">終了</label><input type="time" id="ev-end"></div>
-              <div style="flex:1;min-width:100px"><label class="flabel">終了日（またぐ場合）</label><input type="date" id="ev-end-date" placeholder="翌日以降の場合のみ"></div>
             </div>
+            <div class="frow"><label class="flabel">終了日（複数日にまたぐ場合）</label><input type="date" id="ev-end-date" placeholder="翌日以降の場合のみ"></div>
             <div class="frow"><label class="flabel">繰り返し</label>
               <select id="ev-repeat">
                 <option value="none">なし</option>
@@ -925,6 +933,51 @@ function prependDays(fromDs,toDs){
   scr.scrollTop=oldTop+(scr.scrollHeight-oldH);
 }
 
+// Multi-day events are drawn as Google-Calendar-style ribbons in the month
+// (continuous) grid: one segment per day, lanes assigned per week so the same
+// event keeps the same row across all its days. Returns the ribbon-zone HTML
+// for one cell, how many rows it occupies, and the set of "title|endDate"
+// keys rendered as ribbons (so dcell can drop them from the text lines).
+const RIBBON_MAX_LANES=2;
+function getRibbonSegments(ds,dow){
+  const empty={html:'',rows:0,keys:new Set()};
+  const ws=dateAddDays(ds,-dow), we=dateAddDays(ds,6-dow); // Sun..Sat of this week
+  const srcs=[];
+  Object.entries(DATA).forEach(([sds,sd])=>{
+    ((sd&&sd.events)||[]).forEach(ev=>{
+      if(!ev.multiDay||!ev.endDate||ev._continued)return;
+      if(ev.repeat&&ev.repeat!=='none')return; // repeat x multi-day stays text
+      if(!(ev.endDate>sds))return;
+      if(sds>we||ev.endDate<ws)return; // must overlap this week
+      srcs.push({startDs:sds,endDate:ev.endDate,ev});
+    });
+  });
+  if(!srcs.length)return empty;
+  srcs.sort((a,b)=>a.startDs!==b.startDs?(a.startDs<b.startDs?-1:1):(a.endDate!==b.endDate?(a.endDate>b.endDate?-1:1):String(a.ev.title||'').localeCompare(String(b.ev.title||''))));
+  const laneEnd=[]; // greedy per-week lane assignment (deterministic)
+  srcs.forEach(s=>{
+    let lane=laneEnd.findIndex(end=>end<s.startDs);
+    if(lane<0){lane=laneEnd.length;laneEnd.push(s.endDate);}else laneEnd[lane]=s.endDate;
+    s.lane=lane;
+  });
+  const segs=srcs.filter(s=>s.lane<RIBBON_MAX_LANES&&s.startDs<=ds&&ds<=s.endDate);
+  if(!segs.length)return empty;
+  const maxLane=Math.max(...segs.map(s=>s.lane));
+  const keys=new Set();
+  let rowsHtml='';
+  for(let lane=0;lane<=maxLane;lane++){
+    const s=segs.find(x=>x.lane===lane);
+    if(!s){rowsHtml+=`<div class="ribbon-empty"></div>`;continue;}
+    keys.add((s.ev.title||'')+'|'+s.endDate);
+    const isStart=ds===s.startDs, isEnd=ds===s.endDate;
+    const rL=isStart||dow===0, rR=isEnd||dow===6; // round at event ends and week breaks
+    const radius=`${rL?'6px':'0'} ${rR?'6px':'0'} ${rR?'6px':'0'} ${rL?'6px':'0'}`;
+    const label=(isStart||dow===0)?esc(s.ev.title||''):'';
+    rowsHtml+=`<div class="ribbon-seg" style="background:${s.ev.color||'#3060a8'};border-radius:${radius}">${label}</div>`;
+  }
+  return {html:`<div class="ribbon-zone">${rowsHtml}</div>`,rows:maxLane+1,keys};
+}
+
 function dcell(ds,num,extra,dow){
   const d=DATA[ds]||{};
   const entries=(d.entries||[]).filter(e=>e.cat!=='finance');
@@ -947,24 +1000,30 @@ function dcell(ds,num,extra,dow){
     if(allTodos.length)dots+=`<div class="dot" style="background:#c89840"></div>`;
   }
 
+  let ribbon={html:'',rows:0,keys:new Set()};
+  if(calMode==='future')ribbon=getRibbonSegments(ds,dow);
+
   let lines=[];
   if(calMode==='past'){
     lines=entries.slice(0,5).map(e=>`<div class="epreview">${esc(e.text||'').substring(0,20)}</div>`);
   } else {
-    events.slice(0,5).forEach(e=>{
+    const lineBudget=Math.max(2,5-ribbon.rows);
+    const lineEvents=events.filter(e=>!(e.multiDay&&e.endDate&&ribbon.keys.has((e.title||'')+'|'+e.endDate)));
+    lineEvents.slice(0,lineBudget).forEach(e=>{
       lines.push(`<div class="evpreview">${e.start?e.start+' ':''}${esc(e.title||'').substring(0,16)}</div>`);
     });
-    if(lines.length<5){
-      sortedTodos.slice(0,5-lines.length).forEach(t=>{
+    if(lines.length<lineBudget){
+      sortedTodos.slice(0,lineBudget-lines.length).forEach(t=>{
         const priCol=t.pri==='now'?'#d87070':t.pri==='someday'?'#8aabcc':'#c8a860';
         lines.push(`<div class="tpreview" style="color:${priCol}">${esc(t.text||'').substring(0,18)}</div>`);
       });
     }
   }
   const holHtml=holiday?`<span class="hol-name">${esc(holiday)}</span>`:'';
-  return `<div class="cal-day ${extra} ${dc}" onclick="openDay('${ds}')" id="day-${ds}">
+  return `<div class="cal-day ${extra} ${dc}${d.work?' workday':''}" onclick="openDay('${ds}')" id="day-${ds}">
     <div class="day-num">${num}${holHtml}</div>
     <div class="dot-row">${dots}</div>
+    ${ribbon.html}
     <div class="cell-lines">${lines.join('')}</div>
   </div>`;
 }
@@ -1079,10 +1138,19 @@ function openDay(ds){
   currentDate=ds;
   const d=new Date(ds+'T00:00:00');
   document.getElementById('panel-date').textContent=`${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日（${DAYS[d.getDay()]}）`;
+  const wt=document.getElementById('work-toggle');if(wt)wt.checked=!!(DATA[ds]&&DATA[ds].work);
   setPanelTab(panelTab);
   document.getElementById('panel').classList.add('open');
 }
 function closePanel(){document.getElementById('panel').classList.remove('open');currentDate=null;}
+
+function toggleWorkDay(checked){
+  if(!currentDate)return;
+  const d=dayData(currentDate);
+  if(checked)d.work=true;else delete d.work;
+  saveData();refreshCell(currentDate);
+  if(calViewMode==='week')renderWeekView();
+}
 
 let _lastTabClick={tab:'',time:0};
 function handlePanelTabClick(tab){
@@ -1337,14 +1405,14 @@ function saveEvent(){
   const dd=dayData(currentDate);
   if(!dd.events)dd.events=[];
 
-  if(!allday&&endDate&&endDate>currentDate){
+  if(endDate&&endDate>currentDate){
     // multi-day: store endDate in event, also add to end date
     ev.endDate=endDate;ev.multiDay=true;
     dd.events.push(ev);
     // add continuation on end date
     const ddEnd=dayData(endDate);
     if(!ddEnd.events)ddEnd.events=[];
-    ddEnd.events.push({...ev,start:'00:00',_continued:true});
+    ddEnd.events.push({...ev,start:ev.allday?'':'00:00',_continued:true});
     ddEnd.events.sort((a,b)=>(a.allday?'00:00':a.start||'').localeCompare(b.allday?'00:00':b.start||''));
     refreshCell(endDate);
   } else {
@@ -2456,7 +2524,7 @@ function renderWeekView(){
     const d=new Date(ds+'T00:00:00');
     const dow=d.getDay();const isT=ds===td;
     const sun=dow===0,sat=dow===6;
-    const colCls=`wk-head-col${isT?' wk-today':''}${sun?' wk-sun':''}${sat?' wk-sat':''}`;
+    const colCls=`wk-head-col${isT?' wk-today':''}${sun?' wk-sun':''}${sat?' wk-sat':''}${(DATA[ds]&&DATA[ds].work)?' wk-work':''}`;
     g+=`<div class="${colCls}" style="grid-row:1;grid-column:${ci+2};border-bottom:1px solid rgba(255,255,255,.04);position:sticky;top:0;z-index:20;background:rgba(13,19,30,.95)" onclick="openDay('${ds}')">
       <div class="wk-dow">${DAYS[dow]}</div>
       <div class="wk-num">${d.getDate()}</div>
