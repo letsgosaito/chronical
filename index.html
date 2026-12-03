@@ -1316,6 +1316,41 @@ function startEditEvent(i){
   </div>`;
 }
 
+// Multi-day events: the source lives on its start date (with endDate/multiDay)
+// and every later day in the range also stores a _continued copy. Middle days
+// always get an all-day copy (allday:true, start/end ''); the end date keeps
+// the source's shape (start '' if allday, else '00:00').
+function storeMultiDayCopies(ev,startDs){
+  const affected=[];
+  if(!ev.multiDay||!ev.endDate||!(ev.endDate>startDs))return affected;
+  for(let ds=dateAddDays(startDs,1);ds<=ev.endDate;ds=dateAddDays(ds,1)){
+    const dd=dayData(ds);
+    if(!dd.events)dd.events=[];
+    if(ds===ev.endDate){
+      dd.events.push({...ev,start:ev.allday?'':'00:00',_continued:true});
+    } else {
+      dd.events.push({...ev,allday:true,start:'',end:'',_continued:true});
+    }
+    dd.events.sort((a,b)=>(a.allday?'00:00':a.start||'').localeCompare(b.allday?'00:00':b.start||''));
+    affected.push(ds);
+  }
+  return affected;
+}
+
+// Remove every stored _continued copy of a multi-day event across DATA
+// (identified by title+endDate, the same key the display-time dedupe uses).
+// Returns the list of dates that changed.
+function removeMultiDayCopies(title,endDate){
+  const affected=[];
+  Object.entries(DATA).forEach(([ds,sd])=>{
+    if(!sd||!sd.events)return;
+    const before=sd.events.length;
+    sd.events=sd.events.filter(e=>!(e._continued&&e.title===title&&e.endDate===endDate));
+    if(sd.events.length!==before)affected.push(ds);
+  });
+  return affected;
+}
+
 function saveEditEvent(i){
   if(!currentDate)return;
   const events=dayData(currentDate).events;if(!events?.[i])return;
@@ -1339,20 +1374,13 @@ function saveEditEvent(i){
   events[i]=newEv;
   events.sort((a,b)=>(a.allday?'00:00':a.start||'99').localeCompare(b.allday?'00:00':b.start||'99'));
   const affected=new Set();
-  // remove the old _continued copy stored on the old end date
-  if(oldEv.multiDay&&oldEv.endDate&&oldEv.endDate!==currentDate&&DATA[oldEv.endDate]?.events){
-    const ddOld=DATA[oldEv.endDate];
-    const before=ddOld.events.length;
-    ddOld.events=ddOld.events.filter(e=>!(e._continued&&e.title===oldEv.title&&e.endDate===oldEv.endDate));
-    if(ddOld.events.length!==before)affected.add(oldEv.endDate);
+  // remove every old _continued copy (middle days and end date alike)
+  if(oldEv.multiDay&&oldEv.endDate){
+    removeMultiDayCopies(oldEv.title,oldEv.endDate).forEach(ds=>affected.add(ds));
   }
-  // store a fresh _continued copy on the new end date (same shape as saveEvent)
+  // store fresh copies across the new range (same shapes as saveEvent)
   if(isMulti){
-    const ddEnd=dayData(newEndDate);
-    if(!ddEnd.events)ddEnd.events=[];
-    ddEnd.events.push({...newEv,start:newEv.allday?'':'00:00',_continued:true});
-    ddEnd.events.sort((a,b)=>(a.allday?'00:00':a.start||'').localeCompare(b.allday?'00:00':b.start||''));
-    affected.add(newEndDate);
+    storeMultiDayCopies(newEv,currentDate).forEach(ds=>affected.add(ds));
   }
   saveData();
   renderPanel();
@@ -1446,15 +1474,11 @@ function saveEvent(){
   if(!dd.events)dd.events=[];
 
   if(endDate&&endDate>currentDate){
-    // multi-day: store endDate in event, also add to end date
+    // multi-day: store endDate in event, plus a stored _continued copy on
+    // every later day in the range (middle days are all-day copies)
     ev.endDate=endDate;ev.multiDay=true;
     dd.events.push(ev);
-    // add continuation on end date
-    const ddEnd=dayData(endDate);
-    if(!ddEnd.events)ddEnd.events=[];
-    ddEnd.events.push({...ev,start:ev.allday?'':'00:00',_continued:true});
-    ddEnd.events.sort((a,b)=>(a.allday?'00:00':a.start||'').localeCompare(b.allday?'00:00':b.start||''));
-    refreshCell(endDate);
+    storeMultiDayCopies(ev,currentDate).forEach(ds=>refreshCell(ds));
   } else {
     dd.events.push(ev);
   }
@@ -1475,6 +1499,23 @@ function saveEvent(){
 }
 function delEvent(i){
   if(!currentDate)return;
+  const ev=dayData(currentDate).events?.[i];
+  if(ev&&ev.multiDay&&ev.endDate){
+    // Multi-day event: delete the whole event — the source plus every stored
+    // _continued copy (middle days and end date) — so no orphan copies stay
+    // behind, whichever day in the range the delete was started from.
+    const affected=new Set([currentDate]);
+    removeMultiDayCopies(ev.title,ev.endDate).forEach(ds=>affected.add(ds));
+    Object.entries(DATA).forEach(([ds,sd])=>{
+      if(!sd||!sd.events)return;
+      const idx=sd.events.findIndex(e=>!e._continued&&e.multiDay&&e.title===ev.title&&e.endDate===ev.endDate);
+      if(idx>=0){sd.events.splice(idx,1);affected.add(ds);}
+    });
+    saveData();renderPanel();
+    affected.forEach(ds=>refreshCell(ds));
+    if(calViewMode==='week')renderWeekView();
+    return;
+  }
   dayData(currentDate).events.splice(i,1);
   saveData();renderPanel();refreshCell(currentDate);
   if(calViewMode==='week')renderWeekView();
@@ -2528,9 +2569,12 @@ function setCalView(m){
   }
 }
 
-// Multi-day events are stored only on their start date (with endDate/multiDay)
-// plus a _continued copy on the end date. Middle days hold nothing in DATA,
-// so continuations for them are generated here at display time.
+// Multi-day events are stored on their start date (with endDate/multiDay)
+// plus a stored _continued copy on every later day in the range: middle
+// days hold an all-day copy, the end date a copy in the source's shape.
+// Continuations are still synthesized here for legacy data written before
+// middle-day copies were stored; the dedupe check inside skips any day
+// that already holds a stored copy, so nothing renders twice.
 // The end date is excluded: its stored copy already renders there.
 function getMultiDayContinuations(ds){
   const conts=[];
